@@ -28,3 +28,25 @@ func (s SystemHealthResponse) AllHealthy() bool {
 	}
 	return true
 }
+
+// DegradedComponents returns the names of all unhealthy components in order.
+func (s SystemHealthResponse) DegradedComponents() []string {
+	var degraded []string
+	for _, c := range s.Components {
+		if !c.Healthy {
+			degraded = append(degraded, c.Name)
+		}
+	}
+	return degraded
+}
+
+// MaxLatency returns the highest non-negative latency observed across components.
+func (s SystemHealthResponse) MaxLatency() time.Duration {
+	var maxLatency time.Duration
+	for _, c := range s.Components {
+		if c.Latency > maxLatency {
+			maxLatency = c.Latency
+		}
+	}
+	return maxLatency
+}
