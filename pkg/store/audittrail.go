@@ -31,13 +31,20 @@ func NewRingAuditTrail(capacity int) *RingAuditTrail {
 	}
 }
 
-// Record appends an audit entry, evicting the oldest entry when capacity is exceeded.
+// Record appends an audit entry, shifting in place when capacity is exceeded
+// so evicted entries do not leak in the underlying backing array.
 func (r *RingAuditTrail) Record(event AuditEvent) {
+	if event.Timestamp.IsZero() {
+		event.Timestamp = time.Now().UTC()
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if len(r.events) >= r.capacity {
-		r.events = r.events[1:]
+		copy(r.events, r.events[1:])
+		r.events[len(r.events)-1] = event
+		return
 	}
 	r.events = append(r.events, event)
 }
@@ -47,4 +54,13 @@ func (r *RingAuditTrail) Count() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return len(r.events)
+}
+
+// Events returns a defensive copy of retained audit events in insertion order.
+func (r *RingAuditTrail) Events() []AuditEvent {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]AuditEvent, len(r.events))
+	copy(out, r.events)
+	return out
 }

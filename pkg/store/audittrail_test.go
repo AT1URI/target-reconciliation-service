@@ -50,3 +50,27 @@ func TestRingAuditTrail_Concurrency(t *testing.T) {
 		t.Fatalf("expected capped count 50 under concurrent writes, got %d", trail.Count())
 	}
 }
+
+func TestRingAuditTrail_EvictionOrderAndEventsSnapshot(t *testing.T) {
+	trail := NewRingAuditTrail(2)
+	trail.Record(AuditEvent{Actor: "a1", Action: "CREATE", Resource: "r1"})
+	trail.Record(AuditEvent{Actor: "a2", Action: "UPDATE", Resource: "r2"})
+	trail.Record(AuditEvent{Actor: "a3", Action: "DELETE", Resource: "r3"})
+
+	events := trail.Events()
+	if len(events) != 2 {
+		t.Fatalf("expected 2 events, got %d", len(events))
+	}
+	if events[0].Actor != "a2" || events[1].Actor != "a3" {
+		t.Fatalf("expected [a2, a3], got [%s, %s]", events[0].Actor, events[1].Actor)
+	}
+	if events[0].Timestamp.IsZero() || events[1].Timestamp.IsZero() {
+		t.Fatal("expected zero timestamps to default to UTC now")
+	}
+
+	// Mutating returned slice must not mutate trail state
+	events[0].Actor = "mutated"
+	if trail.Events()[0].Actor != "a2" {
+		t.Fatal("expected Events() to return a defensive copy")
+	}
+}
