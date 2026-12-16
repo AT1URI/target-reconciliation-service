@@ -1,5 +1,7 @@
 package core
 
+import "strings"
+
 // ResourceDiff describes discrepancies between desired and actual state.
 type ResourceDiff struct {
 	ResourceID string `json:"resource_id"`
@@ -13,11 +15,17 @@ type DiffPlan struct {
 	Diffs   []ResourceDiff `json:"diffs"`
 }
 
-// ActionCounts summarizes operations required to achieve convergence.
+func normalizeAction(action string) string {
+	return strings.ToUpper(strings.TrimSpace(action))
+}
+
+// ActionCounts summarizes normalized non-empty operations required to achieve convergence.
 func (p DiffPlan) ActionCounts() map[string]int {
 	counts := make(map[string]int)
 	for _, d := range p.Diffs {
-		counts[d.Action]++
+		if norm := normalizeAction(d.Action); norm != "" {
+			counts[norm]++
+		}
 	}
 	return counts
 }
@@ -25,9 +33,20 @@ func (p DiffPlan) ActionCounts() map[string]int {
 // NeedsAction returns true if any non-NOOP operations are pending.
 func (p DiffPlan) NeedsAction() bool {
 	for _, d := range p.Diffs {
-		if d.Action != "NOOP" {
+		if norm := normalizeAction(d.Action); norm != "" && norm != "NOOP" {
 			return true
 		}
 	}
 	return false
+}
+
+// ActionableDiffs returns a slice containing only non-NOOP resource diffs.
+func (p DiffPlan) ActionableDiffs() []ResourceDiff {
+	var actionable []ResourceDiff
+	for _, d := range p.Diffs {
+		if norm := normalizeAction(d.Action); norm != "" && norm != "NOOP" {
+			actionable = append(actionable, d)
+		}
+	}
+	return actionable
 }
