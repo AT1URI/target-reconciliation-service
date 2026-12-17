@@ -117,3 +117,29 @@ func TestGenerateCompensatingRollback(t *testing.T) {
 		t.Fatal("expected error when base snapshot is missing for UPDATE rollback")
 	}
 }
+
+func TestDetectStateDrift_IgnoresNilSpecsAndNormalizesRollbackActions(t *testing.T) {
+	desired := map[string]*ResourceSpec{
+		"nil-entry": nil,
+		"db-1":      {ID: "db-1", PayloadHash: "hash-db", Version: 1},
+	}
+	actual := map[string]*ResourceSpec{
+		"db-1": {ID: "db-1", PayloadHash: "hash-db", Version: 1},
+	}
+
+	report, err := DetectStateDrift(desired, actual)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if report.TotalEvaluated != 1 {
+		t.Fatalf("expected TotalEvaluated=1 ignoring nil desired spec, got %d", report.TotalEvaluated)
+	}
+
+	steps, err := GenerateCompensatingRollback(
+		[]ResourceDiff{{ResourceID: "r1", Action: " create "}},
+		map[string]*ResourceSpec{},
+	)
+	if err != nil || len(steps) != 1 || steps[0].Action != "ROLLBACK_DELETE" {
+		t.Fatalf("expected normalized ROLLBACK_DELETE step, got %+v (err=%v)", steps, err)
+	}
+}
