@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // DriftType categorizes the nature of state divergence.
@@ -45,10 +46,10 @@ func DetectStateDrift(desiredMap, actualMap map[string]*ResourceSpec) (*DriftRep
 
 	// 1. Check all desired resources against actual
 	for id, desired := range desiredMap {
-		seen[id] = true
 		if desired == nil {
 			continue
 		}
+		seen[id] = true
 
 		actual, exists := actualMap[id]
 		if !exists || actual == nil {
@@ -132,29 +133,19 @@ func GenerateCompensatingRollback(executedDiffs []ResourceDiff, baseSnapshots ma
 	steps := make([]RollbackStep, 0, len(executedDiffs))
 	for i := len(executedDiffs) - 1; i >= 0; i-- {
 		diff := executedDiffs[i]
-		switch diff.Action {
+		action := strings.ToUpper(strings.TrimSpace(diff.Action))
+		switch action {
 		case "CREATE":
 			// Newly created resource must be deleted
 			steps = append(steps, RollbackStep{
 				ResourceID: diff.ResourceID,
 				Action:     "ROLLBACK_DELETE",
 			})
-		case "UPDATE":
-			// Revert to base snapshot if available
+		case "UPDATE", "DELETE":
+			// Revert updated or recreate deleted resource from base snapshot
 			base, ok := baseSnapshots[diff.ResourceID]
 			if !ok || base == nil {
-				return nil, fmt.Errorf("cannot rollback UPDATE on %s: missing base snapshot", diff.ResourceID)
-			}
-			steps = append(steps, RollbackStep{
-				ResourceID: diff.ResourceID,
-				Action:     "ROLLBACK_RESTORE",
-				TargetHash: base.PayloadHash,
-			})
-		case "DELETE":
-			// Recreate the deleted resource from base snapshot
-			base, ok := baseSnapshots[diff.ResourceID]
-			if !ok || base == nil {
-				return nil, fmt.Errorf("cannot rollback DELETE on %s: missing base snapshot", diff.ResourceID)
+				return nil, fmt.Errorf("cannot rollback %s on %s: missing base snapshot", action, diff.ResourceID)
 			}
 			steps = append(steps, RollbackStep{
 				ResourceID: diff.ResourceID,
