@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 var (
@@ -13,6 +14,8 @@ var (
 	ErrMissingDependency = errors.New("declared dependency does not exist in resource set")
 	// ErrDuplicateResource is returned when multiple resources share the same ID.
 	ErrDuplicateResource = errors.New("duplicate resource ID detected")
+	// ErrInvalidResourceID is returned when a resource declares an empty or whitespace-only ID.
+	ErrInvalidResourceID = errors.New("resource ID cannot be empty")
 )
 
 // ResourceSpec models a stateful infrastructure or database resource entity.
@@ -60,11 +63,11 @@ func ThreeWayDiff(base, actual, desired *ResourceSpec) (ResourceDiff, error) {
 	}
 
 	// Both desired and actual exist
-	if desired.PayloadHash == actual.PayloadHash {
+	if desired.PayloadHash == actual.PayloadHash && desired.Version == actual.Version {
 		return ResourceDiff{
 			ResourceID: desired.ID,
 			Action:     "NOOP",
-			Details:    "payload hashes match; resource is converged",
+			Details:    "payload hashes and versions match; resource is converged",
 		}, nil
 	}
 
@@ -80,7 +83,7 @@ func ThreeWayDiff(base, actual, desired *ResourceSpec) (ResourceDiff, error) {
 	return ResourceDiff{
 		ResourceID: desired.ID,
 		Action:     "UPDATE",
-		Details:    fmt.Sprintf("payload hash diverged (actual=%s, desired=%s)", actual.PayloadHash, desired.PayloadHash),
+		Details:    fmt.Sprintf("state diverged (actual=%s@v%d, desired=%s@v%d)", actual.PayloadHash, actual.Version, desired.PayloadHash, desired.Version),
 	}, nil
 }
 
@@ -96,6 +99,9 @@ func PlanExecutionDAG(specs []ResourceSpec) (*ExecutionPlan, error) {
 	dependents := make(map[string][]string, len(specs)) // parent -> children
 
 	for _, s := range specs {
+		if strings.TrimSpace(s.ID) == "" {
+			return nil, ErrInvalidResourceID
+		}
 		if _, exists := nodeMap[s.ID]; exists {
 			return nil, fmt.Errorf("%w: %s", ErrDuplicateResource, s.ID)
 		}
@@ -103,12 +109,17 @@ func PlanExecutionDAG(specs []ResourceSpec) (*ExecutionPlan, error) {
 		inDegree[s.ID] = 0
 	}
 
-	// Build adjacency list and in-degree counts
+	// Build deduplicated adjacency list and in-degree counts
 	for _, s := range specs {
+		seenDeps := make(map[string]bool, len(s.DependsOn))
 		for _, dep := range s.DependsOn {
 			if _, exists := nodeMap[dep]; !exists {
 				return nil, fmt.Errorf("%w: resource %s depends on missing %s", ErrMissingDependency, s.ID, dep)
 			}
+			if seenDeps[dep] {
+				continue
+			}
+			seenDeps[dep] = true
 			dependents[dep] = append(dependents[dep], s.ID)
 			inDegree[s.ID]++
 		}
