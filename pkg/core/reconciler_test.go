@@ -112,3 +112,28 @@ func TestPlanExecutionDAG_MissingAndDuplicateValidation(t *testing.T) {
 		t.Fatalf("expected ErrDuplicateResource, got: %v", err)
 	}
 }
+
+func TestThreeWayDiff_VersionBumpAndDAGGuards(t *testing.T) {
+	// Matching PayloadHash with changed Version must trigger UPDATE
+	actual := &ResourceSpec{ID: "cfg-1", PayloadHash: "same-hash", Version: 1}
+	desired := &ResourceSpec{ID: "cfg-1", PayloadHash: "same-hash", Version: 2}
+	diff, err := ThreeWayDiff(nil, actual, desired)
+	if err != nil || diff.Action != "UPDATE" {
+		t.Fatalf("expected UPDATE on version mismatch, got %s (err=%v)", diff.Action, err)
+	}
+
+	// Empty resource ID rejected
+	_, errEmpty := PlanExecutionDAG([]ResourceSpec{{ID: "  "}})
+	if !errors.Is(errEmpty, ErrInvalidResourceID) {
+		t.Fatalf("expected ErrInvalidResourceID, got: %v", errEmpty)
+	}
+
+	// Duplicate DependsOn entry deduplicated cleanly
+	plan, err := PlanExecutionDAG([]ResourceSpec{
+		{ID: "db"},
+		{ID: "app", DependsOn: []string{"db", "db"}},
+	})
+	if err != nil || len(plan.Stages) != 2 {
+		t.Fatalf("expected 2 valid stages with deduplicated dependency, got %+v (err=%v)", plan, err)
+	}
+}
