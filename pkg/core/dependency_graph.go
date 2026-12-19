@@ -162,38 +162,30 @@ func (g *DependencyGraph) ComputeExecutionWaves() ([][]string, error) {
 	return waves, nil
 }
 
-// GetDependencies returns the list of prerequisite node IDs that must precede id.
-func (g *DependencyGraph) GetDependencies(id string) ([]string, error) {
+func (g *DependencyGraph) sortedAdjacencyKeys(adj map[string]map[string]struct{}, id string) ([]string, error) {
+	trimmed := strings.TrimSpace(id)
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 
-	deps, exists := g.dependencies[id]
+	neighbors, exists := adj[trimmed]
 	if !exists {
-		return nil, fmt.Errorf("%w: %s", ErrNodeNotFound, id)
+		return nil, fmt.Errorf("%w: %s", ErrNodeNotFound, trimmed)
 	}
 
-	res := make([]string, 0, len(deps))
-	for d := range deps {
-		res = append(res, d)
+	res := make([]string, 0, len(neighbors))
+	for n := range neighbors {
+		res = append(res, n)
 	}
 	sort.Strings(res)
 	return res, nil
 }
 
+// GetDependencies returns the list of prerequisite node IDs that must precede id.
+func (g *DependencyGraph) GetDependencies(id string) ([]string, error) {
+	return g.sortedAdjacencyKeys(g.dependencies, id)
+}
+
 // GetDependents returns the list of downstream node IDs waiting on id.
 func (g *DependencyGraph) GetDependents(id string) ([]string, error) {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-
-	deps, exists := g.dependents[id]
-	if !exists {
-		return nil, fmt.Errorf("%w: %s", ErrNodeNotFound, id)
-	}
-
-	res := make([]string, 0, len(deps))
-	for d := range deps {
-		res = append(res, d)
-	}
-	sort.Strings(res)
-	return res, nil
+	return g.sortedAdjacencyKeys(g.dependents, id)
 }

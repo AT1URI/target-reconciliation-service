@@ -154,3 +154,20 @@ func TestDependencyGraph_Concurrency(t *testing.T) {
 		t.Fatalf("expected 2 unique nodes, got %d", g.NodeCount())
 	}
 }
+
+func TestDependencyGraph_InspectionTrimsWhitespaceIDs(t *testing.T) {
+	g := NewDependencyGraph()
+	if err := g.AddDependency(" app ", " db "); err != nil {
+		t.Fatal(err)
+	}
+
+	deps, err := g.GetDependencies(" app ")
+	if err != nil || !reflect.DeepEqual(deps, []string{"db"}) {
+		t.Fatalf("expected trimmed GetDependencies [db], got %v (err=%v)", deps, err)
+	}
+
+	dependents, err := g.GetDependents(" db ")
+	if err != nil || !reflect.DeepEqual(dependents, []string{"app"}) {
+		t.Fatalf("expected trimmed GetDependents [app], got %v (err=%v)", dependents, err)
+	}
+}
