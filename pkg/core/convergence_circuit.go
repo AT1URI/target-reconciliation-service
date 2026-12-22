@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 )
@@ -149,11 +150,17 @@ func (c *ConvergenceCircuit) CheckAndAcquire(resourceKey string, desiredPayload 
 	return hash, nil
 }
 
-// Reset clears circuit tripping for a resource (manual operator override).
+// Reset clears circuit tripping and active idempotency leases for a resource (manual operator override).
 func (c *ConvergenceCircuit) Reset(resourceKey string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.records, resourceKey)
+	prefix := resourceKey + ":"
+	for leaseKey := range c.leases {
+		if strings.HasPrefix(leaseKey, prefix) {
+			delete(c.leases, leaseKey)
+		}
+	}
 }
 
 // CleanupEvicted prunes expired leases and dead flap records.
@@ -163,7 +170,7 @@ func (c *ConvergenceCircuit) CleanupEvicted(now time.Time) int {
 
 	evicted := 0
 	for k, exp := range c.leases {
-		if now.After(exp) {
+		if !now.Before(exp) {
 			delete(c.leases, k)
 			evicted++
 		}
