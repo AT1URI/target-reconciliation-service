@@ -89,3 +89,22 @@ func TestBatchTelemetryEngine_SLABreach(t *testing.T) {
 		t.Fatalf("unexpected breach reason: %s", snap.BreachReason)
 	}
 }
+
+func TestBatchTelemetryEngine_WindowRetentionInPlace(t *testing.T) {
+	engine := NewBatchTelemetryEngine(BatchTelemetryConfig{WindowSize: 3})
+	for i := 1; i <= 10; i++ {
+		engine.RecordBatch(BatchReconcileEvent{
+			BatchID:          "b",
+			TargetsProcessed: 10,
+			Duration:         time.Duration(i*10) * time.Millisecond,
+			Success:          true,
+		})
+	}
+	snap := engine.Snapshot()
+	if snap.TotalBatches != 3 {
+		t.Fatalf("expected retained window of 3 batches, got %d", snap.TotalBatches)
+	}
+	if snap.P50DurationMs != 90.0 {
+		t.Fatalf("expected P50 90ms from newest 3 batches [80,90,100], got %.1fms", snap.P50DurationMs)
+	}
+}
