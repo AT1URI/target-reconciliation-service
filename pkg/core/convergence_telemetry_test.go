@@ -157,3 +157,27 @@ func TestConvergenceTelemetryEngine_Concurrency(t *testing.T) {
 		t.Fatalf("expected %d total cycles, got %d", workers*iterations, global.TotalCyclesRecorded)
 	}
 }
+
+func TestConvergenceTelemetryEngine_SanitizesDurationAndCapsHistory(t *testing.T) {
+	engine := NewConvergenceTelemetryEngine(10)
+	urn := "urn:svc:edge"
+	for i := 0; i < 15; i++ {
+		_ = engine.RecordCycle(ConvergenceCycleSample{
+			URN:                  urn,
+			DurationMs:           -25.0,
+			IterationsToConverge: 1,
+			Success:              true,
+			DriftDeltaCount:      -3,
+		})
+	}
+	diag, err := engine.GetResourceDiagnostic(urn)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if diag.SampleCount != 10 {
+		t.Fatalf("expected history capped at 10, got %d", diag.SampleCount)
+	}
+	if diag.AvgDurationMs != 0.0 || diag.LatestDriftDelta != 0 {
+		t.Fatalf("expected sanitized 0 duration/drift, got avg=%.2f drift=%d", diag.AvgDurationMs, diag.LatestDriftDelta)
+	}
+}
