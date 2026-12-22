@@ -96,10 +96,12 @@ func (e *BatchTelemetryEngine) RecordBatch(ev BatchReconcileEvent) {
 		ev.Duration = 0
 	}
 
-	e.events = append(e.events, ev)
-	if len(e.events) > e.config.WindowSize {
-		e.events = e.events[1:]
+	if len(e.events) >= e.config.WindowSize {
+		copy(e.events, e.events[1:])
+		e.events[len(e.events)-1] = ev
+		return
 	}
+	e.events = append(e.events, ev)
 }
 
 func (e *BatchTelemetryEngine) Snapshot() BatchTelemetrySnapshot {
