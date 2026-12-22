@@ -101,3 +101,32 @@ func TestConvergenceCircuit_ValidationAndReset(t *testing.T) {
 	// Reset overrides tripped state
 	circuit.Reset("test-resource")
 }
+
+func TestConvergenceCircuit_ResetClearsLeasesAndCleanupBoundary(t *testing.T) {
+	circuit, err := NewConvergenceCircuit(ConvergenceCircuitConfig{
+		FlapWindowSec:     60,
+		MaxFlapsPerWindow: 3,
+		BaseCooldown:      10 * time.Second,
+		IdempotencyTtlSec: 30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Now()
+	payload := []byte(`{"replicas": 2}`)
+	if _, err := circuit.CheckAndAcquire("svc/api", payload, t0); err != nil {
+		t.Fatalf("initial acquire failed: %v", err)
+	}
+
+	// Reset must clear idempotency leases for that resource so immediate re-acquire succeeds
+	circuit.Reset("svc/api")
+	if _, err := circuit.CheckAndAcquire("svc/api", payload, t0.Add(1*time.Second)); err != nil {
+		t.Fatalf("expected re-acquire to succeed after Reset, got %v", err)
+	}
+
+	// Exact expiration boundary (now == exp) must evict the expired lease
+	if evicted := circuit.CleanupEvicted(t0.Add(31 * time.Second)); evicted != 1 {
+		t.Fatalf("expected 1 evicted lease at exact expiration boundary, got %d", evicted)
+	}
+}
