@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -85,15 +86,23 @@ func (e *ConvergenceTelemetryEngine) RecordCycle(sample ConvergenceCycleSample) 
 	if sample.Timestamp.IsZero() {
 		sample.Timestamp = time.Now().UTC()
 	}
+	if sample.DurationMs < 0 || math.IsNaN(sample.DurationMs) || math.IsInf(sample.DurationMs, 0) {
+		sample.DurationMs = 0
+	}
+	if sample.DriftDeltaCount < 0 {
+		sample.DriftDeltaCount = 0
+	}
 	sample.URN = cleanURN
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	records := e.history[cleanURN]
-	records = append(records, sample)
-	if len(records) > e.historyLimit {
-		records = records[len(records)-e.historyLimit:]
+	if len(records) >= e.historyLimit {
+		copy(records, records[1:])
+		records[len(records)-1] = sample
+	} else {
+		records = append(records, sample)
 	}
 	e.history[cleanURN] = records
 
