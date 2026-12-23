@@ -30,7 +30,7 @@ export function workloadStatus(observation: Observation, policy: Policy, now: nu
     observation.observedGeneration >= observation.generation ? "Healthy" : "Degraded";
 }
 export function activeIncident(incident: Incident): boolean {
-  return !["Resolved", "Cancelled", "Failed", "Rejected", "DryRun"].includes(incident.state);
+  return !["Resolved", "Cancelled", "Failed", "Rejected", "DryRun", "Superseded"].includes(incident.state);
 }
 // Guard the transport boundary before treating a response as an API snapshot.
 export function parseSnapshot(input: unknown): Snapshot {

@@ -118,6 +118,7 @@ func TestExecutionGuards(t *testing.T) {
 		{"generation drift", func(d *appsv1.Deployment, _ *core.Incident) { d.Generation++ }},
 		{"replica drift", func(d *appsv1.Deployment, _ *core.Incident) { *d.Spec.Replicas = 2 }},
 		{"not executing", func(_ *appsv1.Deployment, p *core.Incident) { p.State = "AwaitingApproval" }},
+		{"superseded", func(_ *appsv1.Deployment, p *core.Incident) { p.State = "Superseded" }},
 		{"no key", func(_ *appsv1.Deployment, p *core.Incident) { p.ExecutionKey = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -164,7 +165,9 @@ func TestPatchHasAtomicPreconditions(t *testing.T) {
 	if err := json.Unmarshal(c.payload, &ops); err != nil {
 		t.Fatal(err)
 	}
-	if len(ops) < 5 || ops[0].Op != "test" || ops[0].Path != "/metadata/uid" || ops[1].Path != "/metadata/resourceVersion" || ops[2].Op != "test" {
+	if len(ops) < 5 || ops[0].Op != "test" || ops[0].Path != "/metadata/uid" ||
+		ops[1].Op != "test" || ops[1].Path != "/metadata/resourceVersion" ||
+		ops[2].Op != "test" || ops[2].Path != "/spec/template/spec/containers/0/image" || ops[2].Value != p.Plan.Target.Image {
 		t.Fatalf("missing atomic tests: %s", c.payload)
 	}
 }

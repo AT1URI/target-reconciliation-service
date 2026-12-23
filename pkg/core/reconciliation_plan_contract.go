@@ -12,6 +12,7 @@ var (
 	ErrInvalidPlanID         = errors.New("invalid plan_id format or length")
 	ErrDuplicateResourceDiff = errors.New("duplicate action targeting the same resource_id in plan")
 	ErrUnsupportedAction     = errors.New("unsupported diff action type")
+	ErrInvalidPlanResourceID = errors.New("invalid resource_id format or length")
 	ErrEmptyDiffPlan         = errors.New("diff plan contains no actions")
 	ErrMaxPlanSizeExceeded   = errors.New("diff plan exceeds maximum allowed actions count")
 	ErrBlastRadiusExceeded   = errors.New("plan exceeds destructive deletion blast radius safety limit")
@@ -105,7 +106,7 @@ func (c *ReconciliationPlanContract) ValidateAndSanitize(plan DiffPlan) (DiffPla
 	for i, d := range plan.Diffs {
 		resID := strings.TrimSpace(d.ResourceID)
 		if !resourceIDRegex.MatchString(resID) {
-			return DiffPlan{}, PlanAuditSummary{}, fmt.Errorf("%w at index %d: '%s'", ErrInvalidResourceID, i, resID)
+			return DiffPlan{}, PlanAuditSummary{}, fmt.Errorf("%w at index %d: '%s'", ErrInvalidPlanResourceID, i, resID)
 		}
 
 		if prevAction, exists := seenResources[resID]; exists {

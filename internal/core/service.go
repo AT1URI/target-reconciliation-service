@@ -126,6 +126,12 @@ func (v *Service) Observe(ctx context.Context, o Observation) error {
 					s.Incidents[k] = i
 					audit(s, now, "controller", "incident.verify", i.ID, "healthy rollout observed")
 				}
+			} else if o.Healthy() && (i.State == "AwaitingApproval" || i.State == "DryRun" || i.State == "Approved") {
+				i.State = "Superseded"
+				i.Error = "target recovered before execution; proposal superseded"
+				i.Updated = now
+				s.Incidents[k] = i
+				audit(s, now, "controller", "incident.supersede", i.ID, i.Error)
 			}
 		}
 		if o.Healthy() {
@@ -146,7 +152,9 @@ func (v *Service) Observe(ctx context.Context, o Observation) error {
 			}
 		}
 		if len(s.Incidents) >= 10000 {
-			return fmt.Errorf("incident retention limit reached")
+			if !pruneSuperseded(s, now) {
+				return fmt.Errorf("incident retention limit reached")
+			}
 		}
 		reason := allowed(s, o, now)
 		if o.Image == o.HealthyImage {
@@ -164,6 +172,28 @@ func (v *Service) Observe(ctx context.Context, o Observation) error {
 		return nil
 	})
 }
+
+func pruneSuperseded(s *State, now time.Time) bool {
+	var candidate Incident
+	found := false
+	for _, incident := range s.Incidents {
+		if incident.State != "Superseded" {
+			continue
+		}
+		if !found || incident.Created.Before(candidate.Created) ||
+			(incident.Created.Equal(candidate.Created) && incident.ID < candidate.ID) {
+			candidate = incident
+			found = true
+		}
+	}
+	if !found {
+		return false
+	}
+	delete(s.Incidents, candidate.ID)
+	audit(s, now, "controller", "incident.prune", candidate.ID, "superseded incident pruned for retention; target="+candidate.Target)
+	return true
+}
+
 func reasonOr(reason, fallback string) string {
 	if reason != "" {
 		return reason
@@ -343,7 +373,7 @@ func (v *Service) transition(ctx context.Context, who Identity, incidentID, next
 		if next == "Verifying" && i.State == "Verifying" {
 			return nil
 		}
-		if i.State == "Resolved" || i.State == "Cancelled" || i.State == "Failed" || i.State == "Rejected" {
+		if i.IsTerminal() {
 			return ErrConflict
 		}
 		if next == "Verifying" && i.State != "Executing" {

@@ -139,7 +139,7 @@ components:
       properties:
         id: {type: string}
         target: {type: string}
-        state: {enum: [AwaitingApproval, DryRun, Approved, Executing, Verifying, Resolved, Rejected, Failed, Cancelled]}
+        state: {enum: [AwaitingApproval, DryRun, Approved, Executing, Verifying, Resolved, Rejected, Failed, Cancelled, Superseded]}
         plan: {type: object, description: Evidence snapshot, rollback image, reasoning, approval, verification and abort conditions}
         created: {type: string, format: date-time}
         updated: {type: string, format: date-time}

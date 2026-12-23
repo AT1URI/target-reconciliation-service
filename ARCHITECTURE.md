@@ -38,6 +38,9 @@ stateDiagram-v2
   Executing --> Resolved: attributed healthy result after uncertain response
   Verifying --> Resolved: attributed healthy rollout
   Approved --> Failed: changed policy or evidence
+  AwaitingApproval --> Superseded: healthy workload observed before execution
+  DryRun --> Superseded: healthy workload observed before execution
+  Approved --> Superseded: healthy workload observed before execution
   Executing --> Failed: safety fence or deadline
   Verifying --> Failed: deadline
   AwaitingApproval --> Cancelled
@@ -47,6 +50,8 @@ stateDiagram-v2
 ```
 
 Investigating and Planned stages are currently synchronous evaluation within detection, not separate persisted states. Incident timeout is evaluated on Claim when a successful observation permits reconciliation; an outage can leave historical Executing status visible past its deadline. Stale evidence still prevents a later mutation. There is no independent timeout sweeper yet.
+
+Recovery before execution terminalizes pending proposals as Superseded in the same state transaction as the healthy observation. Superseded proposals cannot be approved or claimed. At the incident retention limit, the oldest Superseded incident may be pruned with an audit record; active incidents are never pruned.
 
 ## Transaction and mutation semantics
 

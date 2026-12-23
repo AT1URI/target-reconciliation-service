@@ -27,6 +27,30 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
+type claimBarrierWorkflow struct {
+	Workflow
+	claimed chan *core.Incident
+	release chan struct{}
+}
+
+func (w *claimBarrierWorkflow) Claim(ctx context.Context, target string) (*core.Incident, error) {
+	incident, err := w.Workflow.Claim(ctx, target)
+	if incident == nil || err != nil {
+		return incident, err
+	}
+	select {
+	case w.claimed <- incident:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	select {
+	case <-w.release:
+		return incident, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // This exercises a real API server, not a scheduler, kubelet or a running Pod.
 // A Kind end-to-end run is separately required to verify an actual rollout.
 func TestEnvtestAtomicPatch(t *testing.T) {
@@ -90,6 +114,154 @@ func TestEnvtestAtomicPatch(t *testing.T) {
 	if d.Spec.Template.Spec.Containers[0].Image != goodImage {
 		t.Fatal("image not patched")
 	}
+	t.Run("RecoveryBetweenClaimAndExecution", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		deployment := sampleDeployment()
+		deployment.Name = "recovery-race"
+		deployment.UID = ""
+		deployment.ResourceVersion = ""
+		deployment.Generation = 0
+		if err := c.Create(ctx, deployment); err != nil {
+			t.Fatal(err)
+		}
+		target := Target(DemoNamespace, "recovery-race-target", deployment.Name, "catalog", goodImage)
+		if err := c.Create(ctx, target); err != nil {
+			t.Fatal(err)
+		}
+
+		service := core.NewService(store.NewMemory())
+		now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
+		service.Now = func() time.Time { return now }
+		operator := core.Identity{Subject: "recovery-race-operator", Role: "operator"}
+		clusterID := "recovery-race"
+		if err := service.Register(ctx, operator, core.Cluster{ID: clusterID, Environment: "test"}); err != nil {
+			t.Fatal(err)
+		}
+		policy := core.DefaultPolicy()
+		policy.DetectionSeconds = 1
+		policy.DryRun = false
+		if err := service.SetPolicy(ctx, operator, policy); err != nil {
+			t.Fatal(err)
+		}
+		request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: DemoNamespace, Name: target.GetName()}}
+		recoveryReconciler := &TargetReconciler{Client: c, Reader: c, Workflow: service, ClusterID: clusterID, Now: func() time.Time { return now }}
+		if _, err := recoveryReconciler.Reconcile(ctx, request); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(2 * time.Second)
+		if _, err := recoveryReconciler.Reconcile(ctx, request); err != nil {
+			t.Fatal(err)
+		}
+		state, err := service.Store.View(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var incident core.Incident
+		for _, value := range state.Incidents {
+			incident = value
+			break
+		}
+		if incident.ID == "" || incident.State != "AwaitingApproval" {
+			t.Fatalf("incident before approval = %+v", incident)
+		}
+		if err := service.Approve(ctx, operator, incident.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		barrier := &claimBarrierWorkflow{
+			Workflow: service,
+			claimed:  make(chan *core.Incident, 1),
+			release:  make(chan struct{}),
+		}
+		claimingReconciler := &TargetReconciler{Client: c, Reader: c, Workflow: barrier, ClusterID: clusterID, Now: func() time.Time { return now }}
+		reconcileDone := make(chan error, 1)
+		go func() {
+			_, err := claimingReconciler.Reconcile(ctx, request)
+			reconcileDone <- err
+		}()
+		released := false
+		defer func() {
+			if !released {
+				close(barrier.release)
+			}
+		}()
+		var claimed *core.Incident
+		select {
+		case claimed = <-barrier.claimed:
+		case err := <-reconcileDone:
+			t.Fatalf("reconcile returned before claim barrier: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		if claimed.State != "Executing" {
+			t.Fatalf("claim state = %q, want Executing", claimed.State)
+		}
+
+		stale := &appsv1.Deployment{}
+		if err := c.Get(ctx, types.NamespacedName{Namespace: DemoNamespace, Name: deployment.Name}, stale); err != nil {
+			t.Fatal(err)
+		}
+		staleResourceVersion := stale.ResourceVersion
+		stale.Status.Replicas = 1
+		stale.Status.UpdatedReplicas = 1
+		stale.Status.AvailableReplicas = 1
+		stale.Status.ObservedGeneration = stale.Generation
+		if err := c.Status().Update(ctx, stale); err != nil {
+			t.Fatal(err)
+		}
+		if stale.ResourceVersion == staleResourceVersion {
+			t.Fatal("healthy status update did not advance resourceVersion")
+		}
+
+		if _, err := recoveryReconciler.Reconcile(ctx, request); err != nil {
+			t.Fatal(err)
+		}
+		state, err = service.Store.View(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := state.Incidents[incident.ID].State; got != "Failed" {
+			t.Fatalf("recovery reconciliation state = %q, want Failed fence", got)
+		}
+		close(barrier.release)
+		released = true
+		if err := <-reconcileDone; err == nil {
+			t.Fatal("stale execution did not fail its Kubernetes resourceVersion precondition")
+		}
+
+		if _, err := recoveryReconciler.Reconcile(ctx, request); err != nil {
+			t.Fatal(err)
+		}
+		live := &appsv1.Deployment{}
+		if err := c.Get(ctx, types.NamespacedName{Namespace: DemoNamespace, Name: deployment.Name}, live); err != nil {
+			t.Fatal(err)
+		}
+		if live.Spec.Template.Spec.Containers[0].Image != "registry.example/catalog:broken" {
+			t.Fatalf("stale execution mutated recovered Deployment image: %q", live.Spec.Template.Spec.Containers[0].Image)
+		}
+		state, err = service.Store.View(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		executions, fences, supersessions := 0, 0, 0
+		for _, entry := range state.Audit {
+			if entry.Resource != incident.ID {
+				continue
+			}
+			switch entry.Action {
+			case "incident.execute":
+				executions++
+			case "incident.fence":
+				fences++
+			case "incident.supersede":
+				supersessions++
+			}
+		}
+		if executions != 1 || fences != 1 || supersessions != 0 {
+			t.Fatalf("retry audit execute=%d fence=%d supersede=%d", executions, fences, supersessions)
+		}
+	})
 	t.Run("NamespaceRBAC", func(t *testing.T) {
 		f, err := os.Open("../config/rbac/controller.yaml")
 		if err != nil {

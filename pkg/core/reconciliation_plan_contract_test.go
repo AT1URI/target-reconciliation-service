@@ -54,6 +54,37 @@ func TestReconciliationPlanContract_InvalidPlanID(t *testing.T) {
 	}
 }
 
+func TestReconciliationPlanContract_InvalidResourceID(t *testing.T) {
+	contract := NewReconciliationPlanContract(DefaultPlanSafetyLimits())
+
+	for _, tc := range []struct {
+		name       string
+		resourceID string
+		wantDetail string
+	}{
+		{name: "empty", resourceID: "", wantDetail: "at index 0: ''"},
+		{name: "invalid characters", resourceID: "service bad", wantDetail: "at index 0: 'service bad'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := DiffPlan{
+				PlanID: "plan-invalid-resource",
+				Diffs:  []ResourceDiff{{ResourceID: tc.resourceID, Action: "CREATE"}},
+			}
+
+			_, _, err := contract.ValidateAndSanitize(plan)
+			if !errors.Is(err, ErrInvalidPlanResourceID) {
+				t.Fatalf("expected ErrInvalidPlanResourceID, got %v", err)
+			}
+			if errors.Is(err, ErrInvalidResourceID) {
+				t.Fatalf("plan resource validation matched DAG resource error: %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantDetail) {
+				t.Fatalf("error %q does not include context %q", err, tc.wantDetail)
+			}
+		})
+	}
+}
+
 func TestReconciliationPlanContract_DuplicateResourceDiff(t *testing.T) {
 	contract := NewReconciliationPlanContract(DefaultPlanSafetyLimits())
 

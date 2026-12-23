@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -102,10 +103,64 @@ func TestObservationTargetMatches(t *testing.T) {
 	}
 }
 
+func TestPersistedIncidentStatesRemainBackwardCompatible(t *testing.T) {
+	const preMission2State = `{
+		  "clusters": {},
+		  "observations": {},
+		  "unhealthySince": {},
+		  "incidents": {
+		    "awaiting": {"id":"awaiting","target":"local/trs-demo/catalog","state":"AwaitingApproval","created":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z"},
+		    "dry-run": {"id":"dry-run","target":"local/trs-demo/catalog","state":"DryRun","created":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z"},
+		    "approved": {"id":"approved","target":"local/trs-demo/catalog","state":"Approved","created":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z"},
+		    "executing": {"id":"executing","target":"local/trs-demo/catalog","state":"Executing","created":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z"},
+		    "verifying": {"id":"verifying","target":"local/trs-demo/catalog","state":"Verifying","created":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z"},
+		    "resolved": {"id":"resolved","target":"local/trs-demo/catalog","state":"Resolved","created":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z"},
+		    "rejected": {"id":"rejected","target":"local/trs-demo/catalog","state":"Rejected","created":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z"},
+		    "failed": {"id":"failed","target":"local/trs-demo/catalog","state":"Failed","created":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z"},
+		    "cancelled": {"id":"cancelled","target":"local/trs-demo/catalog","state":"Cancelled","created":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z"}
+		  },
+		  "audit": [],
+		  "policy": {"namespaces":["trs-demo"],"maxReplicas":3,"maxConcurrent":1,"freshnessSeconds":30,"detectionSeconds":30,"dryRun":true,"emergencyStop":false}
+	}`
+	var persisted core.State
+	if err := json.Unmarshal([]byte(preMission2State), &persisted); err != nil {
+		t.Fatalf("decode pre-Mission-2 state: %v", err)
+	}
+	wantTerminal := map[string]bool{
+		"awaiting": false, "dry-run": false, "approved": false, "executing": false, "verifying": false,
+		"resolved": true, "rejected": true, "failed": true, "cancelled": true,
+	}
+	for id, terminal := range wantTerminal {
+		incident, ok := persisted.Incidents[id]
+		if !ok {
+			t.Fatalf("legacy incident %q missing after decode", id)
+		}
+		if incident.State == "Superseded" || incident.IsTerminal() != terminal {
+			t.Fatalf("legacy incident %q changed classification: state=%q terminal=%t", id, incident.State, incident.IsTerminal())
+		}
+	}
+
+	persisted.Incidents["superseded"] = core.Incident{ID: "superseded", State: "Superseded"}
+	encoded, err := json.Marshal(persisted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"state":"Superseded"`) {
+		t.Fatal("Superseded state was not serialized")
+	}
+	var roundTrip core.State
+	if err := json.Unmarshal(encoded, &roundTrip); err != nil {
+		t.Fatalf("decode Superseded state: %v", err)
+	}
+	if got := roundTrip.Incidents["superseded"]; got.State != "Superseded" || !got.IsTerminal() {
+		t.Fatalf("Superseded round trip = %+v", got)
+	}
+}
+
 func TestIncidentIsTerminalAndTimeRemaining(t *testing.T) {
 	terminalStates := []string{
 		"verified", "aborted", "timed_out", "rejected",
-		"Resolved", "Cancelled", "Failed", "Rejected",
+		"Resolved", "Cancelled", "Failed", "Rejected", "Superseded",
 		" resolved ", "FAILED",
 	}
 	for _, st := range terminalStates {
@@ -278,6 +333,7 @@ func TestStateActiveIncidents(t *testing.T) {
 	st.Incidents["inc-2"] = core.Incident{ID: "inc-2", State: "resolved"}
 	st.Incidents["inc-3"] = core.Incident{ID: "inc-3", State: "reconciling"}
 	st.Incidents["inc-4"] = core.Incident{ID: "inc-4", State: "cancelled"}
+	st.Incidents["inc-5"] = core.Incident{ID: "inc-5", State: "Superseded"}
 
 	if active := st.ActiveIncidents(); active != 2 {
 		t.Fatalf("expected 2 active incidents, got %d", active)
