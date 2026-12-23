@@ -12,11 +12,11 @@ import (
 // TargetBloomFilter provides a thread-safe, space-efficient membership filter
 // used to fast-path discrepancy detection between source and target datasets.
 type TargetBloomFilter struct {
-	mu     sync.RWMutex
-	bits   []uint64
-	m      uint64 // bitset capacity
-	k      uint32 // number of hash functions
-	count  uint64 // elements added
+	mu    sync.RWMutex
+	bits  []uint64
+	m     uint64 // bitset capacity
+	k     uint32 // number of hash functions
+	count uint64 // elements added
 }
 
 // NewTargetBloomFilter creates an optimal Bloom filter for expected elements and target false positive rate.

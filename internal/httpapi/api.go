@@ -197,6 +197,7 @@ func (a *API) auth(next func(http.ResponseWriter, *http.Request, core.Identity))
 		next(w, r, who)
 	}
 }
+
 // TotalRequests returns the total number of HTTP requests handled by the API.
 func (a *API) TotalRequests() uint64 {
 	return a.requests.Load()
