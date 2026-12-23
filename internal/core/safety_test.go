@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -44,7 +45,7 @@ func TestRecoveredTargetDoesNotClaimApprovedIntervention(t *testing.T) {
 		t.Fatal(err)
 	}
 	terminal := state.Incidents[incident.ID]
-	if terminal.State != "Failed" || terminal.ExecutionKey != "" || !strings.Contains(terminal.Error, "recovered") {
+	if terminal.State != "Superseded" || terminal.ExecutionKey != "" || !strings.Contains(terminal.Error, "recovered") {
 		t.Fatalf("intervention was not fenced: %+v", terminal)
 	}
 	if state.Observations[observation.Key()].Image != observation.Image {
@@ -180,6 +181,7 @@ func TestConcurrentClaimsReplayOnePerTargetExecution(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+
 	var wg sync.WaitGroup
 	keys := make(chan string, 24)
 	for i := 0; i < 24; i++ {
@@ -234,5 +236,130 @@ func TestConcurrentClaimsReplayOnePerTargetExecution(t *testing.T) {
 	}
 	if claim, err := service.Claim(ctx, observation.Key()); err != nil || claim != nil {
 		t.Fatalf("competing proposal admitted during verification: %+v %v", claim, err)
+	}
+}
+
+func TestConcurrentRecoveryAndApprovalCannotLeaveExecutableProposal(t *testing.T) {
+	service, now, observation := fixture(t)
+	incident := detect(t, service, now, observation)
+	policy := core.DefaultPolicy()
+	policy.DryRun = false
+	policy.DetectionSeconds = 5
+	if err := service.SetPolicy(ctx, operator, policy); err != nil {
+		t.Fatal(err)
+	}
+	observation.Available = observation.Desired
+	observation.Updated = observation.Desired
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		results <- service.Approve(ctx, operator, incident.ID)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		if err := service.Observe(ctx, observation); err != nil {
+			results <- err
+		}
+	}()
+	close(start)
+	wg.Wait()
+	close(results)
+	for err := range results {
+		if err != nil && !errors.Is(err, core.ErrConflict) {
+			t.Fatalf("unexpected concurrent operation error: %v", err)
+		}
+	}
+
+	state, err := service.Store.View(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := state.Incidents[incident.ID].State; got != "Superseded" {
+		t.Fatalf("final incident state = %q, want Superseded", got)
+	}
+	claim, err := service.Claim(ctx, observation.Key())
+	if err != nil || claim != nil {
+		t.Fatalf("concurrent recovery left proposal executable: %+v, %v", claim, err)
+	}
+	supersedeEvents := 0
+	executionEvents := 0
+	for _, entry := range state.Audit {
+		if entry.Resource == incident.ID && entry.Action == "incident.supersede" {
+			supersedeEvents++
+		}
+		if entry.Resource == incident.ID && entry.Action == "incident.execute" {
+			executionEvents++
+		}
+	}
+	if supersedeEvents != 1 || executionEvents != 0 {
+		t.Fatalf("audit supersede=%d execute=%d", supersedeEvents, executionEvents)
+	}
+}
+
+func TestConcurrentIncidentCreationDoesNotExceedRetentionCap(t *testing.T) {
+	service, now, observation := fixture(t)
+	if err := service.Store.Update(ctx, func(state *core.State) error {
+		for n := 0; n < 9999; n++ {
+			id := fmt.Sprintf("superseded-%05d", n)
+			state.Incidents[id] = core.Incident{ID: id, Target: "old-target", State: "Superseded", Created: now.Add(-time.Hour)}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const workers = 4
+	observations := make([]core.Observation, workers)
+	for n := range observations {
+		observations[n] = observation
+		observations[n].Name = fmt.Sprintf("concurrent-%d", n)
+		if err := service.Observe(ctx, observations[n]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	*now = now.Add(6 * time.Second)
+	start := make(chan struct{})
+	errorsFound := make(chan error, workers)
+	var wg sync.WaitGroup
+	for _, item := range observations {
+		wg.Add(1)
+		go func(item core.Observation) {
+			defer wg.Done()
+			<-start
+			errorsFound <- service.Observe(ctx, item)
+		}(item)
+	}
+	close(start)
+	wg.Wait()
+	close(errorsFound)
+	for err := range errorsFound {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	state, err := service.Store.View(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(state.Incidents); got != 10000 {
+		t.Fatalf("incident count = %d, want cap 10000", got)
+	}
+	for _, item := range observations {
+		found := false
+		for _, incident := range state.Incidents {
+			if incident.Target == item.Key() && incident.State == "AwaitingApproval" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("concurrent incident for %s was not persisted", item.Key())
+		}
 	}
 }

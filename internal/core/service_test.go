@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/ATLURI0001/target-reconciliation-service/internal/core"
 	"github.com/ATLURI0001/target-reconciliation-service/internal/store"
 	"strings"
@@ -118,6 +119,312 @@ func TestApprovedRecoveryLifecycle(t *testing.T) {
 		t.Fatal("denial not audited")
 	}
 }
+
+func TestRecoverySupersedesPendingProposals(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		approve    bool
+		dryRun     bool
+		wantBefore string
+	}{
+		{name: "awaiting approval", wantBefore: "AwaitingApproval"},
+		{name: "dry run", approve: true, dryRun: true, wantBefore: "DryRun"},
+		{name: "approved before claim", approve: true, wantBefore: "Approved"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, now, o := fixture(t)
+			i := detect(t, s, now, o)
+			if tc.approve {
+				policy := core.DefaultPolicy()
+				policy.DryRun = tc.dryRun
+				policy.DetectionSeconds = 5
+				if err := s.SetPolicy(ctx, operator, policy); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Approve(ctx, operator, i.ID); err != nil {
+					t.Fatal(err)
+				}
+				state, err := s.Store.View(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				i = state.Incidents[i.ID]
+			}
+			if i.State != tc.wantBefore {
+				t.Fatalf("state before recovery = %q, want %q", i.State, tc.wantBefore)
+			}
+
+			o.Available = o.Desired
+			o.Updated = o.Desired
+			if err := s.Observe(ctx, o); err != nil {
+				t.Fatal(err)
+			}
+			*now = now.Add(time.Second)
+			if err := s.Observe(ctx, o); err != nil {
+				t.Fatal(err)
+			}
+
+			state, err := s.Store.View(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			superseded := state.Incidents[i.ID]
+			if superseded.State != "Superseded" || !superseded.IsTerminal() || !strings.Contains(superseded.Error, "recovered") {
+				t.Fatalf("recovery did not terminalize proposal: %+v", superseded)
+			}
+			if state.ActiveIncidents() != 0 {
+				t.Fatalf("superseded incident counted as active: %d", state.ActiveIncidents())
+			}
+			if err := s.Approve(ctx, operator, i.ID); !errors.Is(err, core.ErrConflict) {
+				t.Fatalf("approval after recovery = %v, want conflict", err)
+			}
+			claim, err := s.Claim(ctx, o.Key())
+			if err != nil || claim != nil {
+				t.Fatalf("recovered proposal claimed: %+v, %v", claim, err)
+			}
+			supersedeEvents := 0
+			executionEvents := 0
+			for _, entry := range state.Audit {
+				if entry.Resource == i.ID && entry.Action == "incident.supersede" {
+					supersedeEvents++
+				}
+				if entry.Resource == i.ID && entry.Action == "incident.execute" {
+					executionEvents++
+				}
+			}
+			if supersedeEvents != 1 || executionEvents != 0 {
+				t.Fatalf("audit supersede=%d execute=%d", supersedeEvents, executionEvents)
+			}
+		})
+	}
+}
+
+func TestApprovalCommitsBeforeRecovery(t *testing.T) {
+	s, now, o := fixture(t)
+	i := detect(t, s, now, o)
+	policy := core.DefaultPolicy()
+	policy.DryRun = false
+	policy.DetectionSeconds = 5
+	if err := s.SetPolicy(ctx, operator, policy); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Approve(ctx, operator, i.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	o.Available = o.Desired
+	o.Updated = o.Desired
+	if err := s.Observe(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	state, err := s.Store.View(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := state.Incidents[i.ID].State; got != "Superseded" {
+		t.Fatalf("final state = %q, want Superseded", got)
+	}
+	approvedAt, supersededAt := 0, 0
+	for _, entry := range state.Audit {
+		if entry.Resource != i.ID {
+			continue
+		}
+		switch {
+		case entry.Action == "incident.approve" && entry.Result == "Approved":
+			approvedAt = entry.Sequence
+		case entry.Action == "incident.supersede":
+			supersededAt = entry.Sequence
+		}
+	}
+	if approvedAt == 0 || supersededAt <= approvedAt {
+		t.Fatalf("audit order approval=%d supersession=%d", approvedAt, supersededAt)
+	}
+}
+
+func TestRecoveryCommitsBeforeApproval(t *testing.T) {
+	s, now, o := fixture(t)
+	i := detect(t, s, now, o)
+	o.Available = o.Desired
+	o.Updated = o.Desired
+	if err := s.Observe(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.Store.View(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Incidents[i.ID].State != "Superseded" {
+		t.Fatalf("recovery state = %q, want Superseded", before.Incidents[i.ID].State)
+	}
+	if err := s.Approve(ctx, operator, i.ID); !errors.Is(err, core.ErrConflict) {
+		t.Fatalf("approval after recovery = %v, want conflict", err)
+	}
+	*now = now.Add(time.Second)
+	if err := s.Observe(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.Store.View(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Incidents[i.ID] != before.Incidents[i.ID] {
+		t.Fatalf("incident changed after rejected approval/repeated recovery: before=%+v after=%+v", before.Incidents[i.ID], after.Incidents[i.ID])
+	}
+	supersessions, approvals := 0, 0
+	for _, entry := range after.Audit {
+		if entry.Resource != i.ID {
+			continue
+		}
+		if entry.Action == "incident.supersede" {
+			supersessions++
+		}
+		if entry.Action == "incident.approve" {
+			approvals++
+		}
+	}
+	if supersessions != 1 || approvals != 0 {
+		t.Fatalf("audit supersessions=%d approval attempts=%d", supersessions, approvals)
+	}
+}
+
+func TestIncidentRetentionPrunesOldestSupersededOnly(t *testing.T) {
+	s, now, o := fixture(t)
+	if err := s.Store.Update(ctx, func(state *core.State) error {
+		state.Incidents["oldest"] = core.Incident{ID: "oldest", Target: "old-target", State: "Superseded", Created: now.Add(-time.Hour)}
+		for n := 1; n < 9999; n++ {
+			id := fmt.Sprintf("superseded-%04d", n)
+			state.Incidents[id] = core.Incident{ID: id, Target: "old-target", State: "Superseded", Created: now.Add(-time.Minute)}
+		}
+		state.Incidents["active"] = core.Incident{ID: "active", Target: "old-target", State: "AwaitingApproval", Created: now.Add(-time.Hour)}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	detect(t, s, now, o)
+	state, err := s.Store.View(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Incidents) != 10000 {
+		t.Fatalf("incident count = %d, want 10000", len(state.Incidents))
+	}
+	if _, ok := state.Incidents["oldest"]; ok {
+		t.Fatal("oldest superseded incident was retained")
+	}
+	if state.Incidents["active"].State != "AwaitingApproval" {
+		t.Fatal("active incident was pruned")
+	}
+	pruned := 0
+	for _, entry := range state.Audit {
+		if entry.Action == "incident.prune" {
+			pruned++
+			if entry.Resource != "oldest" || !strings.Contains(entry.Result, "old-target") {
+				t.Fatalf("incorrect prune audit: %+v", entry)
+			}
+		}
+	}
+	if pruned != 1 {
+		t.Fatalf("prune audit count = %d, want 1", pruned)
+	}
+}
+
+func TestIncidentCapacityWithoutSupersededIncidentRollsBack(t *testing.T) {
+	s, now, o := fixture(t)
+	if err := s.Store.Update(ctx, func(state *core.State) error {
+		for n := 0; n < 10000; n++ {
+			id := fmt.Sprintf("active-%05d", n)
+			state.Incidents[id] = core.Incident{ID: id, Target: "other-target", State: "AwaitingApproval", Created: *now}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Observe(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.Store.View(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(6 * time.Second)
+	if err := s.Observe(ctx, o); err == nil || !strings.Contains(err.Error(), "incident retention limit reached") {
+		t.Fatalf("capacity error = %v", err)
+	}
+	after, err := s.Store.View(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Incidents) != 10000 || len(after.Audit) != len(before.Audit) {
+		t.Fatalf("failed admission changed incidents/audit: incidents=%d audit=%d", len(after.Incidents), len(after.Audit))
+	}
+	if _, ok := after.Incidents["active-00000"]; !ok {
+		t.Fatal("active incident was removed at capacity")
+	}
+	if after.Observations[o.Key()].At != before.Observations[o.Key()].At ||
+		after.UnhealthySince[o.Key()] != before.UnhealthySince[o.Key()] {
+		t.Fatal("failed admission committed partial observation state")
+	}
+}
+
+type failAfterCallbackStore struct {
+	core.Store
+	failNext error
+}
+
+func (s *failAfterCallbackStore) Update(ctx context.Context, fn func(*core.State) error) error {
+	if s.failNext == nil {
+		return s.Store.Update(ctx, fn)
+	}
+	failure := s.failNext
+	s.failNext = nil
+	return s.Store.Update(ctx, func(state *core.State) error {
+		if err := fn(state); err != nil {
+			return err
+		}
+		return failure
+	})
+}
+
+func TestPruningAndAuditRollbackWhenStoreUpdateFails(t *testing.T) {
+	s, now, o := fixture(t)
+	base := s.Store
+	failureStore := &failAfterCallbackStore{Store: base}
+	s.Store = failureStore
+	if err := s.Store.Update(ctx, func(state *core.State) error {
+		state.Incidents["rollback-candidate"] = core.Incident{ID: "rollback-candidate", Target: "old-target", State: "Superseded", Created: now.Add(-time.Hour)}
+		for n := 1; n < 10000; n++ {
+			id := fmt.Sprintf("active-%05d", n)
+			state.Incidents[id] = core.Incident{ID: id, Target: "old-target", State: "AwaitingApproval", Created: *now}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Observe(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.Store.View(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failureStore.failNext = errors.New("injected persistence failure")
+	*now = now.Add(6 * time.Second)
+	if err := s.Observe(ctx, o); err == nil || !strings.Contains(err.Error(), "injected persistence failure") {
+		t.Fatalf("injected failure = %v", err)
+	}
+	after, err := s.Store.View(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Incidents) != len(before.Incidents) || len(after.Audit) != len(before.Audit) {
+		t.Fatalf("failed commit partially persisted prune/audit: incidents %d->%d audit %d->%d",
+			len(before.Incidents), len(after.Incidents), len(before.Audit), len(after.Audit))
+	}
+	if _, ok := after.Incidents["rollback-candidate"]; !ok {
+		t.Fatal("pruned candidate was lost after failed update")
+	}
+}
+
 func TestPolicyFences(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

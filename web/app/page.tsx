@@ -7,7 +7,7 @@ import type { Snapshot } from "@/lib/model";
 function Badge({value}: {value: string}) {
   const good = ["Healthy", "Connected", "Resolved"].includes(value);
   const bad = ["Failed", "Rejected", "Disconnected", "Degraded"].includes(value);
-  const warn = ["Stale", "Unobservable", "AwaitingApproval", "Emergency stop", "DryRun"].includes(value);
+  const warn = ["Stale", "Unobservable", "AwaitingApproval", "Emergency stop", "DryRun", "Superseded"].includes(value);
   return <span className={`badge ${good ? "good" : bad ? "bad" : warn ? "warn" : ""}`}>{value}</span>;
 }
 function timestamp(value: string) {

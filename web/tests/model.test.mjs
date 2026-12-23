@@ -22,7 +22,7 @@ test("workload requires fresh, available, updated and observed generation eviden
   assert.equal(workloadStatus({...observation,desired:0},policy,now),"Scaled to zero");
 });
 test("terminal and dry-run incidents are excluded from active count", () => {
-  for (const state of ["Resolved","Failed","Cancelled","Rejected","DryRun"]) assert.equal(activeIncident({state}),false);
+  for (const state of ["Resolved","Failed","Cancelled","Rejected","DryRun","Superseded"]) assert.equal(activeIncident({state}),false);
   assert.equal(activeIncident({state:"AwaitingApproval"}),true);
 });
 test("transport rejects malformed policy and accepts empty authoritative state", () => {

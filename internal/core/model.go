@@ -112,7 +112,7 @@ type Incident struct {
 // IsTerminal returns true if the incident has reached a terminal state.
 func (i Incident) IsTerminal() bool {
 	switch strings.ToLower(strings.TrimSpace(i.State)) {
-	case "resolved", "cancelled", "failed", "rejected", "verified", "aborted", "timed_out":
+	case "resolved", "cancelled", "failed", "rejected", "superseded", "verified", "aborted", "timed_out":
 		return true
 	default:
 		return false
