@@ -126,6 +126,7 @@ func (i Incident) TimeRemaining(now time.Time) time.Duration {
 	}
 	return i.Deadline.Sub(now)
 }
+
 type Audit struct {
 	Sequence int       `json:"sequence"`
 	At       time.Time `json:"at"`
