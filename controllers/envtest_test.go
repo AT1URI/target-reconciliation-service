@@ -204,6 +204,7 @@ func TestEnvtestAtomicPatch(t *testing.T) {
 		}
 		staleResourceVersion := stale.ResourceVersion
 		stale.Status.Replicas = 1
+		stale.Status.ReadyReplicas = 1
 		stale.Status.UpdatedReplicas = 1
 		stale.Status.AvailableReplicas = 1
 		stale.Status.ObservedGeneration = stale.Generation
