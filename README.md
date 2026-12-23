@@ -42,13 +42,13 @@ The control plane implements an end-to-end, policy-governed state machine: from 
 
 ## Architecture
 
-TargetReconciliationService maintains strict transactional isolation between Kubernetes runtime controllers and policy state.
+The API and Kubernetes controller share a Go domain service and PostgreSQL store. Policy, admission, and audit changes commit transactionally; Kubernetes mutations happen afterward through the controller's fenced API request and are verified by subsequent observations.
 
 <p align="center">
   <img src="docs/assets/architecture.svg" alt="Control Plane Architecture" width="100%" />
 </p>
 
-Read [ARCHITECTURE.md](ARCHITECTURE.md) for consistency, replay, dispatch and scale boundaries. The current bridge watches one local test namespace; outbound agents and multi-cluster operations are planned.
+Read [ARCHITECTURE.md](ARCHITECTURE.md) for component responsibilities, reconciliation flow, consistency, replay, and scale boundaries. The current bridge watches one local test namespace; outbound agents and multi-cluster operations are planned.
 
 ## Metrics & Observability
 
@@ -108,22 +108,21 @@ This explicit test-only command captures a healthy runtime image digest, introdu
 
 ## Testing
 
-```sh
-make build
-make test
-make race
-make lint
-make helm
-# These require a dedicated disposable PostgreSQL database:
-TEST_DATABASE_URL='your-isolated-database-url' make integration
-# Starts actual kube-apiserver/etcd test processes, with no kubelets:
-make envtest
-TEST_DATABASE_URL='your-isolated-database-url' make envtest
-# Requires built binaries; optional built console integration:
-TEST_DATABASE_URL='your-isolated-database-url' TRS_TEST_CONSOLE=1 python3 tests/http_smoke.py
-```
+The test layers exercise different boundaries; a passing unit suite does not stand in for the external-system checks.
 
-Absent PostgreSQL or envtest assets cause explicit integration skips in ordinary `make test`; that is not a successful integration run. `make integration` refuses missing database configuration. Console checks: `npm test`, `npm run typecheck`, `npm run build` inside web/. Prometheus rule tests and additional evidence are documented in observability/README.md and docs/verification.md.
+| Layer | Commands | What it covers and limits |
+|---|---|---|
+| Go build and package tests | `make build`, `make test` | Builds the API/CLI and runs Go unit and package tests. PostgreSQL and envtest cases explicitly skip when their external prerequisites are absent. |
+| Go concurrency/static checks | `make race`, `make lint` | Runs Go's race detector; checks formatting and runs `go vet`. |
+| PostgreSQL integration | `TEST_DATABASE_URL='your-isolated-database-url' make integration` | Exercises the actual PostgreSQL store and workflow. Use a dedicated disposable database; the test adds rows and audit entries. |
+| Kubernetes API integration | `make envtest` | Starts a real API server and etcd to check CRDs, RBAC, status, and atomic patch behavior. It has no scheduler or kubelets, so it does not demonstrate a live rollout. Add `TEST_DATABASE_URL` to include the PostgreSQL workflow variant. |
+| Live one-cluster lab | `make lab-up`, `make lab-demo`, `make lab-down` | Runs the real failed-rollout/approval/recovery scenario using Docker and Kind. Read [docs/local-lab.md](docs/local-lab.md) before running; this is a disposable, explicitly mutating test. |
+| Console | From `web/`: `npm ci`, `npm test`, `npm run typecheck`, `npm run build` | Checks the console model, TypeScript, and production build. Optional HTTP smoke coverage is documented below. |
+| Helm and monitoring rules | `make helm`; Prometheus rule commands in [observability/README.md](observability/README.md) | Validates chart rendering and, when Prometheus tooling is installed, alert rules. |
+
+For a local API/PostgreSQL development instance, run `make doctor`, `make init`, `make up`, and `make smoke`; `make down` stops it and preserves the database volume. `make init` creates a private ignored `.env` with random development credentials. Compose intentionally does not mount Kubernetes credentials. See [docs/local-lab.md](docs/local-lab.md) for the controller-enabled lab and [docs/CI.md](docs/CI.md) for the CI job boundaries and reproducible checks.
+
+Optional HTTP smoke coverage requires built binaries and a disposable PostgreSQL database: `TEST_DATABASE_URL='your-isolated-database-url' TRS_TEST_CONSOLE=1 python3 tests/http_smoke.py`. A skipped external integration is not evidence that the integration passed; recorded results and environment limits are in [docs/verification.md](docs/verification.md).
 
 ## Integration status
 

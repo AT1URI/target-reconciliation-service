@@ -12,6 +12,19 @@ flowchart TD
   Kubernetes --> Controller
 ```
 
+## Components and responsibilities
+
+| Component | Responsibility | Implementation |
+|---|---|---|
+| Executable | Validates configuration, opens PostgreSQL, wires the API and optionally starts the Kubernetes manager; shuts down on process signals. | `cmd/target-reconciliation-service/main.go` |
+| Domain service | Owns policy evaluation, failure detection, incident transitions, approval, admission, verification, and audit events. API and controller call the same service. | `internal/core/service.go`, `internal/core/model.go` |
+| Store | Implements the atomic `View`/`Update` contract. PostgreSQL persists a JSONB state aggregate and mirrors audit appends transactionally; the in-memory implementation is for tests only. | `internal/store/` |
+| Management API | Authenticates the local viewer/operator tokens and exposes the bounded management surface. Observations, execution, and verification are not client-callable endpoints. | `internal/httpapi/api.go` |
+| Kubernetes controller | Reads `ReliabilityTarget` and Deployment state, submits observations, claims admitted work, performs the guarded patch, and publishes status conditions. | `controllers/target.go`, `controllers/status.go` |
+| Kubernetes API configuration | Defines the namespaced target contract, status schema, and controller permissions. | `config/crd/reliabilitytargets.yaml`, `config/rbac/` |
+| CLI and console | `trsctl` calls the management API; the Next.js console proxies read-only snapshots and renders actual API data. | `cmd/trsctl/`, `web/` |
+| Packaging and telemetry | Helm/Compose package the local deployment profiles; the API exports Prometheus metrics and `observability/` provides optional Prometheus/Grafana configuration. | `deploy/helm/`, `compose.yaml`, `observability/` |
+
 ## Boundaries
 
 The management process optionally runs a Kubernetes reconciler with leader election. HTTP exposes registration, policy, approval, cancellation, bounded audit pagination and a read snapshot. Observation and execution methods are internal; external clients cannot submit an observation, choose an execution key, mark verification successful, or call an arbitrary Kubernetes operation through HTTP. The Next.js server forwards read requests to a configured backend. Its browser token exists only in component memory.
@@ -45,6 +58,8 @@ stateDiagram-v2
   Executing --> Cancelled
   Verifying --> Cancelled
 ```
+
+In a normal reconciliation cycle, the controller reads the target and its named Deployment, builds evidence from the Deployment's identity, image, generation, and replica status, then calls `Observe`. The service records the observation and updates the target's `Ready`/`Reconciled` conditions. Fresh, sustained failure creates one incident for the failure episode; policy failures create a rejected incident rather than an executable action. An operator approval rechecks current evidence and policy. `Claim` serializes admission in PostgreSQL and assigns the incident ID as the stable execution key. Only after that transaction commits does the controller issue a compare-and-swap patch to Kubernetes. Later observations resolve the incident only when they match the target identity and execution marker and satisfy rollout health checks.
 
 Investigating and Planned stages are currently synchronous evaluation within detection, not separate persisted states. Incident timeout is evaluated on Claim when a successful observation permits reconciliation; an outage can leave historical Executing status visible past its deadline. Stale evidence still prevents a later mutation. There is no independent timeout sweeper yet.
 
