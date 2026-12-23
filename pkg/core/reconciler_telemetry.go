@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -81,16 +82,26 @@ func NewReconcilerTelemetryCollector(cfg TelemetryConfig) *ReconcilerTelemetryCo
 	if cfg.WindowSize <= 0 {
 		cfg.WindowSize = 50
 	}
-	if cfg.DegradedErrorThreshold <= 0 {
+	if math.IsNaN(cfg.DegradedErrorThreshold) || math.IsInf(cfg.DegradedErrorThreshold, 0) ||
+		cfg.DegradedErrorThreshold <= 0 || cfg.DegradedErrorThreshold > 1.0 {
 		cfg.DegradedErrorThreshold = 0.20
 	}
-	if cfg.UnhealthyErrorThreshold <= 0 {
+	if math.IsNaN(cfg.UnhealthyErrorThreshold) || math.IsInf(cfg.UnhealthyErrorThreshold, 0) ||
+		cfg.UnhealthyErrorThreshold <= 0 || cfg.UnhealthyErrorThreshold > 1.0 {
+		cfg.UnhealthyErrorThreshold = 0.50
+	}
+	if cfg.DegradedErrorThreshold > cfg.UnhealthyErrorThreshold {
+		cfg.DegradedErrorThreshold = 0.20
 		cfg.UnhealthyErrorThreshold = 0.50
 	}
 	if cfg.DegradedConsecutiveFailures <= 0 {
 		cfg.DegradedConsecutiveFailures = 3
 	}
 	if cfg.UnhealthyConsecutiveFailures <= 0 {
+		cfg.UnhealthyConsecutiveFailures = 5
+	}
+	if cfg.DegradedConsecutiveFailures > cfg.UnhealthyConsecutiveFailures {
+		cfg.DegradedConsecutiveFailures = 3
 		cfg.UnhealthyConsecutiveFailures = 5
 	}
 	if cfg.StaleThreshold <= 0 {
@@ -106,6 +117,9 @@ func NewReconcilerTelemetryCollector(cfg TelemetryConfig) *ReconcilerTelemetryCo
 
 // RecordExecution registers the result and latency of a single reconciliation cycle.
 func (c *ReconcilerTelemetryCollector) RecordExecution(success bool, duration time.Duration, driftDetected bool, rollback bool) {
+	if duration < 0 {
+		duration = 0
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
