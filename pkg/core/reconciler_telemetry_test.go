@@ -1,6 +1,7 @@
 package core
 
 import (
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -181,5 +182,43 @@ func TestReconcilerTelemetry_ConcurrentSafety(t *testing.T) {
 	expectedRuns := uint64(workers * iterations)
 	if snap.TotalRuns != expectedRuns {
 		t.Errorf("expected %d total runs, got %d", expectedRuns, snap.TotalRuns)
+	}
+}
+
+func TestReconcilerTelemetry_NegativeDurationAndInvalidThresholds(t *testing.T) {
+	cfg := TelemetryConfig{
+		WindowSize:                   10,
+		DegradedErrorThreshold:       math.NaN(),
+		UnhealthyErrorThreshold:      1.5,
+		DegradedConsecutiveFailures:  8,
+		UnhealthyConsecutiveFailures: 2,
+		StaleThreshold:               time.Hour,
+	}
+	col := NewReconcilerTelemetryCollector(cfg)
+
+	if col.cfg.DegradedErrorThreshold != 0.20 || col.cfg.UnhealthyErrorThreshold != 0.50 {
+		t.Errorf("expected default error thresholds (0.20, 0.50), got (%v, %v)",
+			col.cfg.DegradedErrorThreshold, col.cfg.UnhealthyErrorThreshold)
+	}
+	if col.cfg.DegradedConsecutiveFailures != 3 || col.cfg.UnhealthyConsecutiveFailures != 5 {
+		t.Errorf("expected default consecutive failure thresholds (3, 5), got (%d, %d)",
+			col.cfg.DegradedConsecutiveFailures, col.cfg.UnhealthyConsecutiveFailures)
+	}
+
+	col.RecordExecution(true, 100*time.Millisecond, false, false)
+	col.RecordExecution(true, -50*time.Millisecond, false, false)
+
+	snap := col.Snapshot()
+	if snap.LastDuration != 0 {
+		t.Errorf("expected negative duration clamped to 0, got %v", snap.LastDuration)
+	}
+	if snap.TotalDuration != 100*time.Millisecond {
+		t.Errorf("expected total duration 100ms, got %v", snap.TotalDuration)
+	}
+	if snap.AverageDuration != 50*time.Millisecond {
+		t.Errorf("expected average duration 50ms, got %v", snap.AverageDuration)
+	}
+	if snap.MaxDuration != 100*time.Millisecond {
+		t.Errorf("expected max duration 100ms, got %v", snap.MaxDuration)
 	}
 }
