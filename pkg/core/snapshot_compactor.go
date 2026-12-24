@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -95,10 +96,42 @@ func NewSnapshotCompactor(cfg CompactorConfig) *SnapshotCompactor {
 	}
 }
 
+func isValidDeltaOp(op DeltaOp) bool {
+	switch op {
+	case DeltaCreate, DeltaUpdate, DeltaPatch, DeltaDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+func applyDelta(state map[string]map[string]any, delta StateDelta) {
+	switch delta.Op {
+	case DeltaCreate, DeltaUpdate:
+		target := make(map[string]any)
+		for pk, pv := range delta.Payload {
+			target[pk] = pv
+		}
+		state[delta.ResourceID] = target
+	case DeltaPatch:
+		existing, exists := state[delta.ResourceID]
+		if !exists {
+			existing = make(map[string]any)
+		}
+		for pk, pv := range delta.Payload {
+			existing[pk] = pv
+		}
+		state[delta.ResourceID] = existing
+	case DeltaDelete:
+		delete(state, delta.ResourceID)
+	}
+}
+
 // AppendDelta records and validates an incoming mutation delta.
 // If delta.Sequence == 0, the next monotonic sequence number is automatically assigned.
 func (sc *SnapshotCompactor) AppendDelta(delta StateDelta) error {
-	if delta.ResourceID == "" || delta.Op == "" {
+	delta.ResourceID = strings.TrimSpace(delta.ResourceID)
+	if delta.ResourceID == "" || !isValidDeltaOp(delta.Op) {
 		return ErrInvalidDelta
 	}
 
@@ -172,32 +205,7 @@ func (sc *SnapshotCompactor) Compact() (*Snapshot, error) {
 		if delta.Sequence > maxSeq {
 			maxSeq = delta.Sequence
 		}
-
-		switch delta.Op {
-		case DeltaCreate, DeltaUpdate:
-			target := make(map[string]any)
-			if delta.Payload != nil {
-				for pk, pv := range delta.Payload {
-					target[pk] = pv
-				}
-			}
-			state[delta.ResourceID] = target
-
-		case DeltaPatch:
-			existing, exists := state[delta.ResourceID]
-			if !exists {
-				existing = make(map[string]any)
-			}
-			if delta.Payload != nil {
-				for pk, pv := range delta.Payload {
-					existing[pk] = pv
-				}
-			}
-			state[delta.ResourceID] = existing
-
-		case DeltaDelete:
-			delete(state, delta.ResourceID)
-		}
+		applyDelta(state, delta)
 	}
 
 	snap := &Snapshot{
@@ -292,30 +300,17 @@ func (sc *SnapshotCompactor) ReplayFromSnapshot(snap *Snapshot, deltas []StateDe
 		result[k] = copyMap
 	}
 
-	for _, d := range deltas {
+	ordered := make([]StateDelta, len(deltas))
+	copy(ordered, deltas)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return ordered[i].Sequence < ordered[j].Sequence
+	})
+
+	for _, d := range ordered {
 		if d.Sequence <= snap.BaseSequence {
 			continue // skip already compacted deltas
 		}
-
-		switch d.Op {
-		case DeltaCreate, DeltaUpdate:
-			target := make(map[string]any)
-			for pk, pv := range d.Payload {
-				target[pk] = pv
-			}
-			result[d.ResourceID] = target
-		case DeltaPatch:
-			existing, exists := result[d.ResourceID]
-			if !exists {
-				existing = make(map[string]any)
-			}
-			for pk, pv := range d.Payload {
-				existing[pk] = pv
-			}
-			result[d.ResourceID] = existing
-		case DeltaDelete:
-			delete(result, d.ResourceID)
-		}
+		applyDelta(result, d)
 	}
 
 	return result, nil

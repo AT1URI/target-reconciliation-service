@@ -228,3 +228,33 @@ func TestSnapshotCompactor_ConcurrentAppendAndRead(t *testing.T) {
 		t.Errorf("expected BaseSequence 100, got %d", snap.BaseSequence)
 	}
 }
+
+func TestSnapshotCompactor_ValidationAndOutOfOrderReplay(t *testing.T) {
+	compactor := NewSnapshotCompactor(DefaultCompactorConfig())
+
+	if err := compactor.AppendDelta(StateDelta{ResourceID: "   ", Op: DeltaCreate}); err != ErrInvalidDelta {
+		t.Fatalf("expected ErrInvalidDelta for whitespace resource id, got %v", err)
+	}
+	if err := compactor.AppendDelta(StateDelta{ResourceID: "res", Op: DeltaOp("INVALID")}); err != ErrInvalidDelta {
+		t.Fatalf("expected ErrInvalidDelta for unknown delta op, got %v", err)
+	}
+
+	snap, err := compactor.Compact()
+	if err != nil {
+		t.Fatalf("empty compact failed: %v", err)
+	}
+
+	// Supply deltas out of sequence order; ReplayFromSnapshot should sort by Sequence first.
+	deltas := []StateDelta{
+		{Sequence: 2, ResourceID: "cfg", Op: DeltaPatch, Payload: map[string]any{"mode": "prod"}},
+		{Sequence: 1, ResourceID: "cfg", Op: DeltaCreate, Payload: map[string]any{"mode": "dev", "replicas": 3}},
+	}
+
+	replayed, err := compactor.ReplayFromSnapshot(snap, deltas)
+	if err != nil {
+		t.Fatalf("replay failed: %v", err)
+	}
+	if replayed["cfg"]["mode"] != "prod" || replayed["cfg"]["replicas"] != 3 {
+		t.Fatalf("expected out-of-order replay to preserve create+patch order, got %+v", replayed["cfg"])
+	}
+}
