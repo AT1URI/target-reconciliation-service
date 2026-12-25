@@ -171,3 +171,31 @@ func TestSnapshotFailsafe_DestructionThresholdBreach(t *testing.T) {
 		t.Errorf("expected all 4 resources restored, got %d", len(result))
 	}
 }
+
+func TestSnapshotFailsafe_DeepCloneIsolatesAttributesOnRollback(t *testing.T) {
+	sentinel := NewSnapshotFailsafeSentinel(DefaultSnapshotFailsafeConfig())
+
+	initial := map[string]ResourceRecord{
+		"svc-api": {
+			ID:         "svc-api",
+			Kind:       "Service",
+			Version:    1,
+			Attributes: map[string]string{"tier": "prod"},
+		},
+	}
+
+	restored, rb, err := sentinel.ExecuteWithFailsafe(initial, func(candidate map[string]ResourceRecord) error {
+		candidate["svc-api"].Attributes["tier"] = "corrupted"
+		return errors.New("simulated failure")
+	})
+
+	if err == nil || rb == nil {
+		t.Fatalf("expected rollback error and record, got err=%v rb=%v", err, rb)
+	}
+	if initial["svc-api"].Attributes["tier"] != "prod" {
+		t.Errorf("initialState Attributes map was mutated: %v", initial["svc-api"].Attributes)
+	}
+	if restored["svc-api"].Attributes["tier"] != "prod" {
+		t.Errorf("restored Attributes map was mutated: %v", restored["svc-api"].Attributes)
+	}
+}

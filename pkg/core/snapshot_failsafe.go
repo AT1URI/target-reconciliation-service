@@ -136,6 +136,24 @@ func ComputeStateHash(resources map[string]ResourceRecord) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+func cloneResourceRecord(v ResourceRecord) ResourceRecord {
+	var attrs map[string]string
+	if v.Attributes != nil {
+		attrs = make(map[string]string, len(v.Attributes))
+		for ak, av := range v.Attributes {
+			attrs[ak] = av
+		}
+	}
+	return ResourceRecord{
+		ID:         v.ID,
+		Kind:       v.Kind,
+		Version:    v.Version,
+		SpecHash:   v.SpecHash,
+		Attributes: attrs,
+		UpdatedAt:  v.UpdatedAt,
+	}
+}
+
 // CreateSnapshot captures an atomic snapshot of the resource inventory.
 func (s *SnapshotFailsafeSentinel) CreateSnapshot(resources map[string]ResourceRecord) (*StateSnapshot, error) {
 	s.mu.Lock()
@@ -150,18 +168,7 @@ func (s *SnapshotFailsafeSentinel) CreateSnapshot(resources map[string]ResourceR
 		if v.ID == "" || v.Kind == "" {
 			return nil, fmt.Errorf("%w: resource key '%s' missing mandatory fields", ErrCorruptResourceState, k)
 		}
-		attrs := make(map[string]string, len(v.Attributes))
-		for ak, av := range v.Attributes {
-			attrs[ak] = av
-		}
-		cloned[k] = ResourceRecord{
-			ID:         v.ID,
-			Kind:       v.Kind,
-			Version:    v.Version,
-			SpecHash:   v.SpecHash,
-			Attributes: attrs,
-			UpdatedAt:  v.UpdatedAt,
-		}
+		cloned[k] = cloneResourceRecord(v)
 	}
 
 	stateHash := ComputeStateHash(cloned)
@@ -192,10 +199,10 @@ func (s *SnapshotFailsafeSentinel) ExecuteWithFailsafe(
 	s.totalTransactions++
 	s.mu.Unlock()
 
-	// Candidate state clone
+	// Deep clone candidate state so nested Attributes mutations cannot leak into initialState
 	candidate := make(map[string]ResourceRecord, len(initialState))
 	for k, v := range initialState {
-		candidate[k] = v
+		candidate[k] = cloneResourceRecord(v)
 	}
 
 	var reconcileErr error
@@ -261,7 +268,7 @@ func (s *SnapshotFailsafeSentinel) ExecuteWithFailsafe(
 		// Restore pristine initial state from snapshot
 		restored := make(map[string]ResourceRecord, len(snapshot.Resources))
 		for k, v := range snapshot.Resources {
-			restored[k] = v
+			restored[k] = cloneResourceRecord(v)
 		}
 
 		if reconcileErr == nil {
