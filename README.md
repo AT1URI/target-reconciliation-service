@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ATLURI0001/target-reconciliation-service/actions"><img src="https://img.shields.io/badge/CI-GitHub%20Actions-blue?logo=githubactions&logoColor=white" alt="CI" /></a>
+  <a href="https://github.com/AT1URI/Target-Reconciliation-Service/actions"><img src="https://img.shields.io/badge/CI-GitHub%20Actions-blue?logo=githubactions&logoColor=white" alt="CI" /></a>
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white" alt="Go" /></a>
   <a href="config/crd/reliabilitytargets.yaml"><img src="https://img.shields.io/badge/Kubernetes-CRD%20Reconciler-326CE5?logo=kubernetes&logoColor=white" alt="Kubernetes" /></a>
   <a href="internal/store/migrations/001_initial.sql"><img src="https://img.shields.io/badge/PostgreSQL-Immutable%20Audit-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL" /></a>
