@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -158,5 +159,24 @@ func TestDriftTelemetryProfiler_ConcurrencyAndReset(t *testing.T) {
 	diagReset := profiler.Diagnose()
 	if diagReset.TotalEvaluated != 0 {
 		t.Fatalf("expected 0 evaluated after Reset(), got %d", diagReset.TotalEvaluated)
+	}
+}
+
+func TestDriftTelemetryProfiler_NonFiniteAndInvertedThresholds(t *testing.T) {
+	cfg := DefaultDriftTelemetryConfig()
+	cfg.ElevatedDriftRateThreshold = 0.80
+	cfg.CriticalDriftRateThreshold = 0.30
+	profiler := NewDriftTelemetryProfiler(cfg)
+
+	if profiler.config.ElevatedDriftRateThreshold != 0.25 || profiler.config.CriticalDriftRateThreshold != 0.50 {
+		t.Fatalf("expected inverted drift thresholds reset to (0.25, 0.50), got (%v, %v)",
+			profiler.config.ElevatedDriftRateThreshold, profiler.config.CriticalDriftRateThreshold)
+	}
+
+	if err := profiler.Record(DriftEvent{ResourceID: "   "}); err != ErrEmptyResourceID {
+		t.Fatalf("expected ErrEmptyResourceID for whitespace resource ID, got %v", err)
+	}
+	if err := profiler.Record(DriftEvent{ResourceID: "res-1", ResolutionLatencyMs: math.Inf(1)}); err != ErrNegativeLatency {
+		t.Fatalf("expected ErrNegativeLatency for +Inf latency, got %v", err)
 	}
 }

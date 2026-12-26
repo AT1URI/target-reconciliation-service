@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -86,10 +87,16 @@ func NewDriftTelemetryProfiler(cfg DriftTelemetryConfig) *DriftTelemetryProfiler
 	if cfg.FlapThreshold <= 0 {
 		cfg.FlapThreshold = 3
 	}
-	if cfg.ElevatedDriftRateThreshold <= 0.0 {
+	if math.IsNaN(cfg.ElevatedDriftRateThreshold) || math.IsInf(cfg.ElevatedDriftRateThreshold, 0) ||
+		cfg.ElevatedDriftRateThreshold <= 0.0 || cfg.ElevatedDriftRateThreshold > 1.0 {
 		cfg.ElevatedDriftRateThreshold = 0.25
 	}
-	if cfg.CriticalDriftRateThreshold <= 0.0 {
+	if math.IsNaN(cfg.CriticalDriftRateThreshold) || math.IsInf(cfg.CriticalDriftRateThreshold, 0) ||
+		cfg.CriticalDriftRateThreshold <= 0.0 || cfg.CriticalDriftRateThreshold > 1.0 {
+		cfg.CriticalDriftRateThreshold = 0.50
+	}
+	if cfg.ElevatedDriftRateThreshold > cfg.CriticalDriftRateThreshold {
+		cfg.ElevatedDriftRateThreshold = 0.25
 		cfg.CriticalDriftRateThreshold = 0.50
 	}
 	if cfg.CriticalFlappingCount <= 0 {
@@ -111,10 +118,11 @@ func NewDriftTelemetryProfiler(cfg DriftTelemetryConfig) *DriftTelemetryProfiler
 
 // Record ingests a reconciliation outcome and registers state transitions for flap analysis.
 func (p *DriftTelemetryProfiler) Record(evt DriftEvent) error {
+	evt.ResourceID = strings.TrimSpace(evt.ResourceID)
 	if evt.ResourceID == "" {
 		return ErrEmptyResourceID
 	}
-	if evt.ResolutionLatencyMs < 0.0 || math.IsNaN(evt.ResolutionLatencyMs) {
+	if evt.ResolutionLatencyMs < 0.0 || math.IsNaN(evt.ResolutionLatencyMs) || math.IsInf(evt.ResolutionLatencyMs, 0) {
 		return ErrNegativeLatency
 	}
 	if evt.Timestamp.IsZero() {
